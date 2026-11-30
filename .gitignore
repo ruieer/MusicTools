@@ -15,6 +15,9 @@ music/
 ipod_convert_cache/
 tools/
 
+# Реальные базы и резервные копии iPod из рабочей папки
+/iTunes/
+
 # Служебное
 __pycache__/
 *.pyc

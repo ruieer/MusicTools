@@ -1,0 +1,58 @@
+name: Rust
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Установка стабильного Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Установка clippy и rustfmt
+        run: rustup component add clippy rustfmt
+
+      - name: Проверка форматирования
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      # Обычный cargo test не запускает тесты #[ignore] с сетью и реальным iPod.
+      - name: Тесты
+        run: cargo test
+
+      - name: Инструменты для переносимой release-сборки
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ../bin | Out-Null
+          Invoke-WebRequest -Uri https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -OutFile ../bin/yt-dlp.exe
+          Invoke-WebRequest -Uri https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg
+          Get-ChildItem ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1 | Copy-Item -Destination ../bin/ffmpeg.exe
+          Get-ChildItem ffmpeg -Recurse -Filter ffprobe.exe | Select-Object -First 1 | Copy-Item -Destination ../bin/ffprobe.exe
+
+      - name: Release-сборка
+        run: cargo build --release
+
+      - name: Загрузка исполняемого файла
+        uses: actions/upload-artifact@v4
+        with:
+          name: music_tools-windows
+          path: rust/target/release/music_tools.exe
+          if-no-files-found: error
