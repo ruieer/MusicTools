@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -34,8 +34,18 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       # Обычный cargo test не запускает тесты #[ignore] с сетью и реальным iPod.
+      # Имена упавших тестов выводятся аннотациями: лог прогона доступен только с токеном.
       - name: Тесты
-        run: cargo test
+        shell: pwsh
+        run: |
+          cargo test 2>&1 | Tee-Object -FilePath test-output.txt
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content test-output.txt |
+              Select-String -Pattern '^---- (.+) stdout ----' |
+              Select-Object -First 8 |
+              ForEach-Object { Write-Output "::error title=Failed test::$($_.Matches[0].Groups[1].Value)" }
+            exit 1
+          }
 
       - name: Инструменты для переносимой release-сборки
         shell: pwsh
@@ -56,3 +66,26 @@ jobs:
           name: music_tools-windows
           path: rust/target/release/music_tools.exe
           if-no-files-found: error
+
+      - name: Публикация релиза
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          notes="../docs/release-notes/${tag}.md"
+          cp target/release/music_tools.exe MusicTools.exe
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Релиз $tag уже существует — обновляю файл и заметки"
+            gh release upload "$tag" MusicTools.exe --clobber
+            if [ -f "$notes" ]; then
+              gh release edit "$tag" --notes-file "$notes"
+            fi
+          elif [ -f "$notes" ]; then
+            gh release create "$tag" MusicTools.exe \
+              --notes-file "$notes" --title "Music Tools $tag"
+          else
+            gh release create "$tag" MusicTools.exe \
+              --generate-notes --title "Music Tools $tag"
+          fi

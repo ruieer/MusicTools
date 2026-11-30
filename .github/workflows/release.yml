@@ -37,29 +37,9 @@ jobs:
       - name: Сборка
         run: python -m PyInstaller --noconfirm --clean MusicTools.spec
 
+      # Релизным файлом MusicTools.exe теперь занимается workflow Rust;
+      # Python-сборка остаётся только артефактом.
       - uses: actions/upload-artifact@v4
         with:
           name: MusicTools-exe
           path: dist/MusicTools.exe
-
-      - name: Публикация релиза
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="${GITHUB_REF_NAME}"
-          notes="docs/release-notes/${tag}.md"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Релиз $tag уже существует — обновляю файл и заметки"
-            gh release upload "$tag" dist/MusicTools.exe --clobber
-            if [ -f "$notes" ]; then
-              gh release edit "$tag" --notes-file "$notes"
-            fi
-          elif [ -f "$notes" ]; then
-            gh release create "$tag" dist/MusicTools.exe \
-              --notes-file "$notes" --title "Music Tools $tag"
-          else
-            gh release create "$tag" dist/MusicTools.exe \
-              --generate-notes --title "Music Tools $tag"
-          fi
