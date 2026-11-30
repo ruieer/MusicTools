@@ -34,18 +34,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       # Обычный cargo test не запускает тесты #[ignore] с сетью и реальным iPod.
-      # Имена упавших тестов выводятся аннотациями: лог прогона доступен только с токеном.
       - name: Тесты
-        shell: pwsh
-        run: |
-          cargo test 2>&1 | Tee-Object -FilePath test-output.txt
-          if ($LASTEXITCODE -ne 0) {
-            Get-Content test-output.txt |
-              Select-String -Pattern '^---- (.+) stdout ----' |
-              Select-Object -First 8 |
-              ForEach-Object { Write-Output "::error title=Failed test::$($_.Matches[0].Groups[1].Value)" }
-            exit 1
-          }
+        run: cargo test
 
       - name: Инструменты для переносимой release-сборки
         shell: pwsh

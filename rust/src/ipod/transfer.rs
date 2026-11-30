@@ -1392,8 +1392,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mt_sample_rate_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        let Some(ffmpeg) = env::which("ffmpeg") else {
+            eprintln!("ffmpeg не найден — тест пропущен");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
         let path = dir.join("48k.m4a");
-        let status = env::command(env::which("ffmpeg").expect("ffmpeg есть"))
+        let status = env::command(ffmpeg)
             .args([
                 "-y",
                 "-loglevel",
