@@ -76,6 +76,7 @@ pub struct App {
     library_rx: Option<std::sync::mpsc::Receiver<Result<Vec<ipod::library::TrackInfo>, String>>>,
     library_loading: bool,
     library_selected: Option<u64>,
+    library_marked: Vec<u64>,
     library_filter: String,
     library_title: String,
     library_artist: String,
@@ -222,6 +223,7 @@ impl App {
             library_rx: None,
             library_loading: false,
             library_selected: None,
+            library_marked: Vec::new(),
             library_filter: String::new(),
             library_title: String::new(),
             library_artist: String::new(),
@@ -282,11 +284,46 @@ impl App {
         });
     }
 
-    fn select_library_track(&mut self, dbid: u64) {
-        let Some(track) = self.library_tracks.iter().find(|track| track.dbid == dbid) else {
+    /// `additive` — выбор с Ctrl/Shift: отметить ещё один трек или снять отметку.
+    fn select_library_track(&mut self, dbid: u64, additive: bool) {
+        if additive {
+            if let Some(position) = self.library_marked.iter().position(|value| *value == dbid) {
+                self.library_marked.remove(position);
+            } else {
+                self.library_marked.push(dbid);
+            }
+        } else {
+            self.library_marked.clear();
+            self.library_marked.push(dbid);
+        }
+        self.library_selected = if self.library_marked.contains(&dbid) {
+            Some(dbid)
+        } else {
+            self.library_marked.last().copied()
+        };
+        self.fill_library_fields();
+    }
+
+    fn select_all_library_tracks(&mut self, dbids: &[u64]) {
+        self.library_marked = dbids.to_vec();
+        self.library_selected = dbids.last().copied();
+        self.library_delete_confirm = false;
+        self.fill_library_fields();
+    }
+
+    fn clear_library_selection(&mut self) {
+        self.library_marked.clear();
+        self.library_selected = None;
+        self.library_delete_confirm = false;
+    }
+
+    fn fill_library_fields(&mut self) {
+        let Some(track) = self
+            .library_selected
+            .and_then(|dbid| self.library_tracks.iter().find(|track| track.dbid == dbid))
+        else {
             return;
         };
-        self.library_selected = Some(dbid);
         self.library_title = track.title.clone();
         self.library_artist = track.artist.clone();
         self.library_album = track.album.clone();
@@ -348,15 +385,19 @@ impl App {
     }
 
     fn start_library_delete(&mut self) {
-        let (Some(root), Some(dbid)) = (self.selected_ipod_root(), self.library_selected) else {
+        let Some(root) = self.selected_ipod_root() else {
             return;
         };
+        let dbids = self.library_marked.clone();
+        if dbids.is_empty() {
+            return;
+        }
         let options = self.ipod_options();
         self.job = Some(Job::work(move |tx| {
             let mut send = |line: &str| {
                 let _ = tx.send(Event::Line(line.to_string()));
             };
-            match ipod::library::delete_tracks(&root, &[dbid], &options, &mut send) {
+            match ipod::library::delete_tracks(&root, &dbids, &options, &mut send) {
                 Ok(count) => {
                     send(&format!(
                         "{}: {count}",
@@ -371,6 +412,8 @@ impl App {
             }
         }));
         self.library_delete_confirm = false;
+        self.library_marked.clear();
+        self.library_selected = None;
         self.status = self.labels.busy.to_string();
     }
 
@@ -479,6 +522,7 @@ impl App {
             self.rename_plan = None;
             self.library_tracks.clear();
             self.library_selected = None;
+            self.library_marked.clear();
             if let Some(started) = self.download_started.take() {
                 let size = self.cfg.cover_size();
                 let dir = self.cfg.music_dir(&self.app_dir);
@@ -868,6 +912,7 @@ impl eframe::App for App {
                 Ok(tracks) => {
                     self.library_tracks = tracks;
                     self.library_selected = None;
+                    self.library_marked.clear();
                     self.status = format!("{}: {}", self.labels.library, self.library_tracks.len());
                 }
                 Err(error) => self.status = error,

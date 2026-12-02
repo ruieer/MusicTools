@@ -25,6 +25,8 @@ const MAC_EPOCH_OFFSET: u64 = 2_082_844_800;
 const MHOD_HEADER_LEN: u32 = 24;
 /// Длина заголовка MHIP по умолчанию.
 const MHIP_HEADER_LEN: u32 = 76;
+/// Длина заголовка MHIT для нового трека в пустой базе (как `DEFAULT_MHIT_HEADER_LEN` в pygpod).
+const BLANK_MHIT_HEADER_LEN: u32 = 584;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackEdits {
@@ -165,6 +167,12 @@ fn concat(header: Vec<u8>, body: Vec<u8>) -> Vec<u8> {
     out
 }
 
+fn put_u16(buf: &mut [u8], offset: usize, value: u16) {
+    if let Some(slot) = buf.get_mut(offset..offset + 2) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+}
+
 fn put_u32(buf: &mut [u8], offset: usize, value: u32) {
     if let Some(slot) = buf.get_mut(offset..offset + 4) {
         slot.copy_from_slice(&value.to_le_bytes());
@@ -205,18 +213,17 @@ pub fn add_track(db: &mut Database, track: &NewTrack) -> Result<AddedTrack, Stri
     let dbid = new_dbid(db);
     let track_id = db.tracks.iter().map(|t| t.track_id).max().unwrap_or(0) + 1;
 
+    // Пустая база (свежий iPod после восстановления) не содержит треков, поэтому
+    // заголовок MHIT собирается с нуля — как `_create_mhit` в pygpod.
     let template = {
         let mhlt = find_mhlt(&db.root).ok_or(t(
             "в базе нет списка треков mhlt",
             "the database has no mhlt track list",
         ))?;
-        mhlt.children.first().cloned().ok_or(
-            t(
-                "в базе нет ни одного трека: неоткуда взять шаблон заголовка mhit",
-                "the database has no tracks: there is no mhit header template to copy",
-            )
-            .to_string(),
-        )?
+        mhlt.children
+            .first()
+            .cloned()
+            .unwrap_or_else(blank_mhit_template)
     };
 
     let mhit = new_mhit(&template, track, track_id, dbid);
@@ -478,6 +485,27 @@ pub(crate) fn new_mhip(track_id: u32, position: u32) -> Record {
         total_len,
         raw: header,
         children: vec![order_mhod],
+    }
+}
+
+/// Шаблон MHIT для базы без треков: пустой заголовок с константами pygpod.
+fn blank_mhit_template() -> Record {
+    let mut header = vec![0u8; BLANK_MHIT_HEADER_LEN as usize];
+    header[0..4].copy_from_slice(MHIT);
+    put_u32(&mut header, 4, BLANK_MHIT_HEADER_LEN);
+    put_u16(&mut header, 0x7E, 0xFFFF); // unk_0x7e
+    put_u16(&mut header, 0x90, 12); // unk_0x90
+    // unk_0x134: шесть байтов 0x80 (как пишет pygpod)
+    if let Some(slot) = header.get_mut(0x134..0x13A) {
+        slot.fill(0x80);
+    }
+    put_u32(&mut header, 0x168, 1); // unk_0x168
+    Record {
+        magic: *MHIT,
+        header_len: BLANK_MHIT_HEADER_LEN,
+        total_len: BLANK_MHIT_HEADER_LEN,
+        raw: header,
+        children: Vec::new(),
     }
 }
 
@@ -1067,6 +1095,79 @@ mod tests {
         println!(
             "добавлен dbid {dbid}, треков {} → {out}",
             reparsed.tracks.len()
+        );
+    }
+
+    fn empty_record(magic: &[u8; 4], header_len: usize) -> Record {
+        let mut raw = vec![0u8; header_len];
+        raw[0..4].copy_from_slice(magic);
+        put_u32(&mut raw, 4, header_len as u32);
+        Record {
+            magic: *magic,
+            header_len: header_len as u32,
+            total_len: header_len as u32,
+            raw,
+            children: Vec::new(),
+        }
+    }
+
+    /// В пустой базе нет трека-шаблона — первый трек должен создаваться с нуля.
+    #[test]
+    fn adds_first_track_to_empty_database() {
+        let mut mhbd = empty_record(MHBD, 0x68);
+        put_u32(&mut mhbd.raw, 0x10, 0x19);
+        put_u16(&mut mhbd.raw, 0x20, 2);
+
+        let mut tracks_section = empty_record(MHSD, 0x60);
+        put_u32(&mut tracks_section.raw, 0x0C, 1);
+        tracks_section.children.push(empty_record(MHLT, 0x60));
+
+        let mut playlist_section = empty_record(MHSD, 0x60);
+        put_u32(&mut playlist_section.raw, 0x0C, 2);
+        let mut mhlp = empty_record(MHLP, 0x60);
+        let mut master = empty_record(MHYP, 0x184);
+        master.raw[0x14] = 1;
+        put_u32(&mut master.raw, 0x1C, 1);
+        mhlp.children.push(master);
+        playlist_section.children.push(mhlp);
+
+        mhbd.children.push(tracks_section);
+        mhbd.children.push(playlist_section);
+
+        let mut db = Database {
+            db_version: 0x19,
+            platform: 2,
+            tracks: Vec::new(),
+            playlists: Vec::new(),
+            damage: Vec::new(),
+            root: mhbd,
+            sort_dirty: false,
+        };
+        let track = NewTrack {
+            title: "Первый трек".into(),
+            artist: "MusicTools".into(),
+            duration_ms: 2000,
+            file_size: 2048,
+            bitrate: 256_000,
+            sample_rate: 44100,
+            ipod_path: ":iPod_Control:Music:F00:FIRST.m4a".into(),
+            ..Default::default()
+        };
+        let added = add_track(&mut db, &track).expect("трек добавлен в пустую базу");
+        assert_eq!(added.track_id, 1);
+
+        let written = write_database(&db).expect("база собрана");
+        let reparsed = Database::from_bytes(&written).expect("база перечитана");
+        assert!(reparsed.damage.is_empty(), "{:?}", reparsed.damage);
+        assert_eq!(reparsed.tracks.len(), 1);
+        assert_eq!(reparsed.tracks[0].title.as_deref(), Some("Первый трек"));
+        assert!(
+            reparsed
+                .master_playlist()
+                .expect("главный плейлист")
+                .track_ids
+                .contains(&added.track_id),
+            "трек попал в главный плейлист"
         );
     }
 }

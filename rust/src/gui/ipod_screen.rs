@@ -17,10 +17,10 @@ fn library_table(
     ui: &mut Ui,
     size: Vec2,
     tracks: &[ipod::library::TrackInfo],
-    selected: Option<u64>,
+    marked: &[u64],
     enabled: bool,
     empty_text: &str,
-    mut on_select: impl FnMut(u64),
+    mut on_select: impl FnMut(u64, bool),
 ) {
     let (width, height) = (size.x, size.y);
     ui.allocate_ui_with_layout(
@@ -82,7 +82,7 @@ fn library_table(
                     .show_rows(ui, row_height, tracks.len(), |ui, range| {
                         for index in range {
                             let track = &tracks[index];
-                            let is_selected = selected == Some(track.dbid);
+                            let is_marked = marked.contains(&track.dbid);
                             let sense = if enabled {
                                 egui::Sense::click()
                             } else {
@@ -90,7 +90,7 @@ fn library_table(
                             };
                             let (rect, response) =
                                 ui.allocate_exact_size(Vec2::new(inner_width, row_height), sense);
-                            let fill = if is_selected {
+                            let fill = if is_marked {
                                 widgets::ACCENT_SOFT
                             } else if response.hovered() && enabled {
                                 Color32::from_rgb(31, 35, 44)
@@ -126,7 +126,7 @@ fn library_table(
                             ui.put(
                                 track_rect,
                                 egui::Label::new(RichText::new(track_text).size(12.0).color(
-                                    if is_selected {
+                                    if is_marked {
                                         Color32::WHITE
                                     } else {
                                         widgets::TEXT
@@ -149,7 +149,9 @@ fn library_table(
                             );
 
                             if enabled && response.clicked() {
-                                on_select(track.dbid);
+                                let additive =
+                                    ui.input(|input| input.modifiers.ctrl || input.modifiers.shift);
+                                on_select(track.dbid, additive);
                             }
                         }
                     });
@@ -163,7 +165,12 @@ fn library_editor(ui: &mut Ui, app: &mut super::App, width: f32, height: f32) {
     let can_edit = !app.busy()
         && !app.library_loading
         && app.selected_ipod_root().is_some()
+        && app.library_marked.len() <= 1
         && app.library_selected.is_some();
+    let can_delete = !app.busy()
+        && !app.library_loading
+        && app.selected_ipod_root().is_some()
+        && !app.library_marked.is_empty();
 
     ui.allocate_ui_with_layout(
         Vec2::new(width, height),
@@ -200,7 +207,22 @@ fn library_editor(ui: &mut Ui, app: &mut super::App, width: f32, height: f32) {
                             );
                             ui.add_space(6.0);
                         }
-                        if app.library_selected.is_none() {
+                        if app.library_marked.len() > 1 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {}. {}",
+                                    app.t("Выбрано треков", "Tracks selected"),
+                                    app.library_marked.len(),
+                                    app.t(
+                                        "Для правки выберите один трек.",
+                                        "Select one track to edit it."
+                                    )
+                                ))
+                                .size(12.0)
+                                .color(widgets::MUTED),
+                            );
+                            ui.add_space(8.0);
+                        } else if app.library_selected.is_none() {
                             ui.label(
                                 RichText::new(app.t(
                                     "Выберите трек в списке слева.",
@@ -254,9 +276,14 @@ fn library_editor(ui: &mut Ui, app: &mut super::App, width: f32, height: f32) {
                         ui.add_space(8.0);
                         if app.library_delete_confirm {
                             ui.label(
-                                RichText::new(labels.library_delete_confirm)
-                                    .size(12.0)
-                                    .color(widgets::DANGER),
+                                RichText::new(format!(
+                                    "{} ({}: {})",
+                                    labels.library_delete_confirm,
+                                    app.t("треков", "tracks"),
+                                    app.library_marked.len()
+                                ))
+                                .size(12.0)
+                                .color(widgets::DANGER),
                             );
                             ui.add_space(6.0);
                         }
@@ -267,7 +294,7 @@ fn library_editor(ui: &mut Ui, app: &mut super::App, width: f32, height: f32) {
                         };
                         if ui
                             .add_enabled(
-                                can_edit,
+                                can_delete,
                                 widgets::danger_button(delete_text)
                                     .min_size(Vec2::new(full_width, 36.0)),
                             )
@@ -291,6 +318,7 @@ impl super::App {
         self.library_loading = false;
         self.library_tracks.clear();
         self.library_selected = None;
+        self.library_marked.clear();
         self.library_delete_confirm = false;
         self.library_title.clear();
         self.library_artist.clear();
@@ -724,6 +752,18 @@ impl super::App {
                     .size(12.0)
                     .color(widgets::MUTED),
                 );
+                if !self.library_marked.is_empty() {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: {}",
+                            self.t("Выбрано", "Selected"),
+                            self.library_marked.len()
+                        ))
+                        .size(12.0)
+                        .color(widgets::MUTED),
+                    );
+                }
             });
         });
         ui.add_space(4.0);
@@ -732,52 +772,6 @@ impl super::App {
                 .small()
                 .color(widgets::MUTED),
         );
-        ui.add_space(10.0);
-
-        ui.horizontal(|ui| {
-            let search_width = (ui.available_width() - 310.0).max(140.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.library_filter)
-                    .desired_width(search_width)
-                    .hint_text(labels.library_search),
-            );
-            ui.add_space(8.0);
-            if ui
-                .add_enabled(!busy && !loading, widgets::secondary_button(labels.refresh))
-                .clicked()
-            {
-                if self.ipod_devices.is_empty() {
-                    self.invalidate_ipod_library();
-                    self.find_ipods();
-                }
-                if self.selected_ipod_root().is_some() {
-                    self.library_tracks.clear();
-                    self.library_selected = None;
-                    self.library_delete_confirm = false;
-                    self.reload_library();
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(200));
-                }
-            }
-            if ui
-                .add_enabled(
-                    !busy && !loading && has_device,
-                    widgets::secondary_button(labels.eject),
-                )
-                .clicked()
-            {
-                self.start_eject();
-            }
-        });
-
-        if let Some(device) = self.ipod_devices.get(self.ipod_selected) {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!("{}  ·  {}", device.model, device.root.display()))
-                    .small()
-                    .color(widgets::MUTED),
-            );
-        }
         ui.add_space(10.0);
 
         let query = self.library_filter.trim().to_lowercase();
@@ -804,6 +798,78 @@ impl super::App {
             self.library_selected = None;
             self.library_delete_confirm = false;
         }
+        self.library_marked
+            .retain(|dbid| tracks.iter().any(|track| track.dbid == *dbid));
+        if self.library_selected.is_none() {
+            self.library_selected = self.library_marked.last().copied();
+        }
+        let marked = self.library_marked.clone();
+        let all_marked =
+            !tracks.is_empty() && tracks.iter().all(|track| marked.contains(&track.dbid));
+        let select_all_text = if all_marked {
+            self.t("Снять выбор", "Clear selection")
+        } else {
+            self.t("Выбрать все", "Select all")
+        };
+        let can_select_all = !busy && !loading && !tracks.is_empty();
+
+        ui.horizontal(|ui| {
+            let search_width = (ui.available_width() - 430.0).max(140.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.library_filter)
+                    .desired_width(search_width)
+                    .hint_text(labels.library_search),
+            );
+            ui.add_space(8.0);
+            if ui
+                .add_enabled(!busy && !loading, widgets::secondary_button(labels.refresh))
+                .clicked()
+            {
+                if self.ipod_devices.is_empty() {
+                    self.invalidate_ipod_library();
+                    self.find_ipods();
+                }
+                if self.selected_ipod_root().is_some() {
+                    self.library_tracks.clear();
+                    self.library_selected = None;
+                    self.library_marked.clear();
+                    self.library_delete_confirm = false;
+                    self.reload_library();
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(200));
+                }
+            }
+            if ui
+                .add_enabled(can_select_all, widgets::secondary_button(select_all_text))
+                .clicked()
+            {
+                if all_marked {
+                    self.clear_library_selection();
+                } else {
+                    let dbids: Vec<u64> = tracks.iter().map(|track| track.dbid).collect();
+                    self.select_all_library_tracks(&dbids);
+                }
+            }
+            if ui
+                .add_enabled(
+                    !busy && !loading && has_device,
+                    widgets::secondary_button(labels.eject),
+                )
+                .clicked()
+            {
+                self.start_eject();
+            }
+        });
+
+        if let Some(device) = self.ipod_devices.get(self.ipod_selected) {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("{}  ·  {}", device.model, device.root.display()))
+                    .small()
+                    .color(widgets::MUTED),
+            );
+        }
+        ui.add_space(10.0);
 
         let empty_text = if loading {
             labels.busy
@@ -812,7 +878,6 @@ impl super::App {
         } else {
             self.t("Ничего не найдено", "No matches")
         };
-        let selected = self.library_selected;
         let selection_enabled = !busy && !loading;
         let width = ui.available_width();
         let height = ui.available_height().max(180.0);
@@ -829,11 +894,11 @@ impl super::App {
                             ui,
                             Vec2::new(table_width, height),
                             &tracks,
-                            selected,
+                            &marked,
                             selection_enabled,
                             empty_text,
-                            |dbid| {
-                                self.select_library_track(dbid);
+                            |dbid, additive| {
+                                self.select_library_track(dbid, additive);
                                 self.library_delete_confirm = false;
                             },
                         );
@@ -851,11 +916,11 @@ impl super::App {
                         ui,
                         Vec2::new(width, 270.0),
                         &tracks,
-                        selected,
+                        &marked,
                         selection_enabled,
                         empty_text,
-                        |dbid| {
-                            self.select_library_track(dbid);
+                        |dbid, additive| {
+                            self.select_library_track(dbid, additive);
                             self.library_delete_confirm = false;
                         },
                     );
