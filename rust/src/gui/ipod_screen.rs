@@ -329,7 +329,8 @@ impl super::App {
         self.library_track.clear();
     }
 
-    fn start_ipod_transfer(&mut self) {
+    /// `only_marked` — передавать только файлы, отмеченные в «Библиотеке», а не всю папку.
+    fn start_ipod_transfer(&mut self, only_marked: bool) {
         if self.busy() {
             return;
         }
@@ -349,19 +350,37 @@ impl super::App {
         }
 
         let source = self.cfg.music_dir(&self.app_dir);
-        if !source.exists() {
-            self.status = self
-                .t("Путь к музыке не существует", "Music path does not exist")
-                .to_string();
-            return;
-        }
-        let files = ipod::transfer::collect_audio(&source);
-        if files.is_empty() {
-            self.status = self
-                .t("Аудиофайлы не найдены", "No audio files found")
-                .to_string();
-            return;
-        }
+        let files = if only_marked {
+            let mut selected: Vec<std::path::PathBuf> = self
+                .file_marked
+                .iter()
+                .filter(|path| path.is_file())
+                .cloned()
+                .collect();
+            if selected.is_empty() {
+                self.status = self
+                    .t("Не отмечено ни одного трека", "No tracks marked")
+                    .to_string();
+                return;
+            }
+            selected.sort();
+            selected
+        } else {
+            if !source.exists() {
+                self.status = self
+                    .t("Путь к музыке не существует", "Music path does not exist")
+                    .to_string();
+                return;
+            }
+            let files = ipod::transfer::collect_audio(&source);
+            if files.is_empty() {
+                self.status = self
+                    .t("Аудиофайлы не найдены", "No audio files found")
+                    .to_string();
+                return;
+            }
+            files
+        };
 
         let options = self.ipod_options();
         self.job = Some(Job::work(move |tx| {
@@ -674,7 +693,32 @@ impl super::App {
 
                     ui.add_space(14.0);
                     let can_transfer = !busy && device.is_some() && model_ok;
+                    let marked_count = self.file_marked.len();
                     let transfer_text = self.t("Передать музыку", "Transfer music");
+                    let transfer_selected_text = format!(
+                        "{} ({marked_count})",
+                        self.t("Передать отмеченные", "Transfer marked")
+                    );
+                    let transfer_all_text = self.t("Всю папку", "Whole folder");
+                    if marked_count > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}: {}",
+                                self.t("Отмечено для передачи", "Marked for transfer"),
+                                marked_count
+                            ))
+                            .size(12.0)
+                            .color(widgets::TEXT),
+                        );
+                    }
+                    ui.label(
+                        RichText::new(self.t(
+                            "Отметьте треки в «Библиотеке» (Ctrl+клик) — тогда сверяться будут только они, а не вся папка.",
+                            "Mark tracks in Library (Ctrl+click) and only those are checked, not the whole folder.",
+                        ))
+                        .small()
+                        .color(widgets::MUTED),
+                    );
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
@@ -688,7 +732,29 @@ impl super::App {
                                 self.start_eject();
                             }
                             ui.add_space(8.0);
-                            if ui
+                            if marked_count > 0 {
+                                if ui
+                                    .add_enabled(
+                                        can_transfer,
+                                        widgets::primary_button(transfer_selected_text)
+                                            .min_size(Vec2::new(196.0, 36.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.start_ipod_transfer(true);
+                                }
+                                ui.add_space(8.0);
+                                if ui
+                                    .add_enabled(
+                                        can_transfer,
+                                        widgets::secondary_button(transfer_all_text)
+                                            .min_size(Vec2::new(120.0, 36.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.start_ipod_transfer(false);
+                                }
+                            } else if ui
                                 .add_enabled(
                                     can_transfer,
                                     widgets::primary_button(transfer_text)
@@ -696,7 +762,7 @@ impl super::App {
                                 )
                                 .clicked()
                             {
-                                self.start_ipod_transfer();
+                                self.start_ipod_transfer(false);
                             }
                         });
                     });

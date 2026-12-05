@@ -52,6 +52,8 @@ pub struct App {
     files: Vec<PathBuf>,
     files_loaded: bool,
     file_selected: Option<usize>,
+    /// Файлы локальной библиотеки, отмеченные для передачи на iPod.
+    file_marked: Vec<PathBuf>,
     local_title: String,
     local_artist: String,
     local_album: String,
@@ -199,6 +201,7 @@ impl App {
             files: Vec::new(),
             files_loaded: false,
             file_selected: None,
+            file_marked: Vec::new(),
             local_title: String::new(),
             local_artist: String::new(),
             local_album: String::new(),
@@ -601,6 +604,8 @@ impl App {
         let dir = self.cfg.music_dir(&self.app_dir);
         self.files = covers::list_audio(&dir);
         self.files_loaded = true;
+        let files = &self.files;
+        self.file_marked.retain(|path| files.contains(path));
         if self
             .file_selected
             .is_some_and(|index| index >= self.files.len())
@@ -622,6 +627,38 @@ impl App {
         self.local_album = fields.album.unwrap_or_default();
         self.local_genre = fields.genre.unwrap_or_default();
         self.local_year = fields.year.map(|year| year.to_string()).unwrap_or_default();
+    }
+
+    /// Отметка файла для передачи. `additive` — Ctrl/Shift: отметить ещё один
+    /// файл или снять отметку, не трогая остальные.
+    fn toggle_file_mark(&mut self, index: usize, additive: bool) {
+        let Some(path) = self.files.get(index).cloned() else {
+            return;
+        };
+        let marked = if additive {
+            if let Some(position) = self.file_marked.iter().position(|item| *item == path) {
+                self.file_marked.remove(position);
+                false
+            } else {
+                self.file_marked.push(path);
+                true
+            }
+        } else {
+            self.file_marked.clear();
+            self.file_marked.push(path);
+            true
+        };
+        if marked {
+            self.select_file(index);
+        }
+    }
+
+    fn mark_all_files(&mut self) {
+        self.file_marked = self.files.clone();
+    }
+
+    fn clear_file_marks(&mut self) {
+        self.file_marked.clear();
     }
 
     fn save_local_tags(&mut self) {

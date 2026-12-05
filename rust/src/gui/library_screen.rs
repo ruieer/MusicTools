@@ -188,6 +188,52 @@ impl super::App {
             });
             ui.add_space(6.0);
 
+            let selection_enabled =
+                !self.busy() && !self.candidates_busy && self.candidates_rx.is_none();
+            let all_marked = !self.files.is_empty()
+                && self
+                    .files
+                    .iter()
+                    .all(|path| self.file_marked.contains(path));
+            let marked_count = self.file_marked.len();
+            ui.horizontal(|ui| {
+                let select_text = if all_marked {
+                    self.t("Снять выбор", "Clear selection")
+                } else {
+                    self.t("Выбрать все", "Select all")
+                };
+                if ui
+                    .add_enabled(
+                        selection_enabled && !self.files.is_empty(),
+                        widgets::secondary_button(select_text),
+                    )
+                    .clicked()
+                {
+                    if all_marked {
+                        self.clear_file_marks();
+                    } else {
+                        self.mark_all_files();
+                    }
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {}",
+                        self.t("Выбрано", "Selected"),
+                        marked_count
+                    ))
+                    .size(11.0)
+                    .color(if marked_count > 0 { TEXT } else { MUTED }),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(self.t("Ctrl+клик", "Ctrl+click"))
+                            .size(10.0)
+                            .color(MUTED),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+
             let size_width = 66.0;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(self.t("ИМЯ", "NAME")).size(10.0).color(MUTED));
@@ -225,9 +271,7 @@ impl super::App {
             }
 
             let row_height = 28.0;
-            let list_height = (content_height - 72.0).max(120.0);
-            let selection_enabled =
-                !self.busy() && !self.candidates_busy && self.candidates_rx.is_none();
+            let list_height = (content_height - 106.0).max(120.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -239,6 +283,7 @@ impl super::App {
                             .map(|stem| stem.to_string_lossy().to_string())
                             .unwrap_or_else(|| file_name(&self.files[index]));
                         let size = file_size(&self.files[index]);
+                        let marked = self.file_marked.contains(&self.files[index]);
                         let selected = self.file_selected == Some(index);
                         let row_width = ui.available_width().max(1.0);
                         let name_chars = ((row_width - size_width - 30.0) / 7.0).max(8.0) as usize;
@@ -246,12 +291,14 @@ impl super::App {
                             [row_width, row_height],
                             egui::Button::new("")
                                 .min_size(egui::vec2(row_width, row_height))
-                                .fill(if selected {
+                                .fill(if marked {
                                     ACCENT_SOFT
+                                } else if selected {
+                                    CARD_ALT
                                 } else {
                                     Color32::TRANSPARENT
                                 })
-                                .stroke(if selected {
+                                .stroke(if marked {
                                     Stroke::new(1.0_f32, ACCENT)
                                 } else {
                                     Stroke::NONE
@@ -273,7 +320,9 @@ impl super::App {
                             MUTED,
                         );
                         if response.clicked() && selection_enabled {
-                            self.select_file(index);
+                            let additive = ui
+                                .input(|input| input.modifiers.ctrl || input.modifiers.shift);
+                            self.toggle_file_mark(index, additive);
                         }
                     }
                 });
